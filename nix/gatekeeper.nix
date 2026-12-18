@@ -24,7 +24,7 @@ in
         pname = "gatekeeper";
         inherit version;
         src = lib.sources.cleanSource inputs.self;
-        vendorHash = "sha256-Ns9zobFfX1rl8gpOCFKd1jgTCdY6OkWvErNoTNJABuQ=";
+        vendorHash = "sha256-uaV0GNVSDBJOqU9DrZ0eDEJgMsuGZ0RaZgna/g2tBiQ=";
         ldflags = [
           "-s"
           "-w"
