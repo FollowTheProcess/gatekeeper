@@ -6,13 +6,16 @@ on:
 
 permissions: {}
 
+env:
+  NIX_FILE: nix/gatekeeper.nix
+
 jobs:
   update-vendor-hash:
     if: startsWith(github.head_ref, 'renovate/')
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    timeout-minutes: 5
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
@@ -29,20 +32,52 @@ jobs:
         with:
           github_access_token: ${{ github.token }}
 
+      # nix-update cannot evaluate this flake (it chokes on `src = inputs.self`),
+      # so ask nix itself: build against a hash that cannot be right and read the
+      # real one out of the mismatch it reports.
       - name: Update Vendor Hash
-        run: nix run nixpkgs#nix-update -- --flake --version=skip default
+        run: |-
+          set -euo pipefail
+
+          fake="sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          current="$(grep -oE 'vendorHash = "[^"]*"' "$NIX_FILE" | head -1 | sed 's/.*"\(.*\)"/\1/')"
+
+          if [ -z "$current" ]; then
+            echo "::error::no vendorHash found in $NIX_FILE"
+            exit 1
+          fi
+
+          sed -i "s|vendorHash = \"[^\"]*\"|vendorHash = \"$fake\"|" "$NIX_FILE"
+
+          # Expected to fail: the point is the hash mismatch in its output.
+          out="$(nix build --no-link '.#default' 2>&1 || true)"
+
+          got="$(printf '%s' "$out" \
+            | grep -oE 'got:[[:space:]]+sha256-[A-Za-z0-9+/=]+' \
+            | grep -oE 'sha256-[A-Za-z0-9+/=]+' \
+            | head -1 || true)"
+
+          if [ -z "$got" ]; then
+            echo "::error::could not determine vendorHash from nix output"
+            printf '%s\n' "$out" | tail -30
+            git checkout -- "$NIX_FILE"
+            exit 1
+          fi
+
+          sed -i "s|vendorHash = \"[^\"]*\"|vendorHash = \"$got\"|" "$NIX_FILE"
+          echo "vendorHash: $current -> $got"
 
       - name: Commit Updated Flake
         env:
           GH_TOKEN: ${{ github.token }}
         # Using the API here because GitHub will sign the commit
         run: |-
-          if git diff --quiet nix/gatekeeper.nix; then
+          if git diff --quiet "$NIX_FILE"; then
             echo "No change to vendorHash"
             exit 0
           fi
-          gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/nix/gatekeeper.nix" \
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/$NIX_FILE" \
             -f message="chore: update vendorHash" \
-            -f content="$(base64 -w0 nix/gatekeeper.nix)" \
-            -f sha="$(git rev-parse HEAD:nix/gatekeeper.nix)" \
+            -f content="$(base64 -w0 "$NIX_FILE")" \
+            -f sha="$(git rev-parse "HEAD:$NIX_FILE")" \
             -f branch="$GITHUB_HEAD_REF"
